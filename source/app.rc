@@ -1,0 +1,30 @@
+#include <windows.h>
+
+1 ICON "branding/whiteboard.ico"
+
+1 VERSIONINFO
+FILEVERSION 0,5,1,0
+PRODUCTVERSION 0,5,1,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0
+FILEOS VOS_NT_WINDOWS32
+FILETYPE VFT_APP
+FILESUBTYPE 0
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "FileDescription", "Whiteboard\0"
+            VALUE "FileVersion", "0.5.1\0"
+            VALUE "InternalName", "WHITEBOARD\0"
+            VALUE "OriginalFilename", "WHITEBOARD.exe\0"
+            VALUE "ProductName", "Whiteboard\0"
+            VALUE "ProductVersion", "0.5.1\0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END
