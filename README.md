@@ -1,5 +1,7 @@
 # Whiteboard
 
+![Демонстрация Whiteboard](docs/whiteboard-demo.gif)
+
 Whiteboard — нативная доска для Windows с бесконечным холстом и интерфейсом Material Design 3. На ней можно набрасывать идеи, строить схемы и делать пометки на PDF. Приложение работает локально.
 
 ## Скачать для Windows x64
