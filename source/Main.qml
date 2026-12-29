@@ -30,10 +30,12 @@ ApplicationWindow {
     readonly property string documentTitle: canvas.hasPdf && openedPdfTitle ? openedPdfTitle : canvas.displayFileName(currentFile)
     property bool closeApproved: false
     property bool closeAfterSave: false
+    property url pendingBoard: ""
+    property url boardAfterSave: ""
     onClosing: (event) => {
         if(closeApproved) return
         editor.commit()
-        if(canvas.dirty) { event.accepted=false; closeDialog.open() }
+        if(canvas.dirty) { event.accepted=false; pendingBoard=""; closeDialog.open() }
     }
     function exitWindow() {
         closeApproved=true
@@ -226,6 +228,22 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+N"; enabled: !canvas.pdfImporting; onActivated: { editor.commit(); newDialog.open() } }
     Shortcut { sequence: "Ctrl+V"; enabled: !canvas.pdfImporting && !editor.visible && !inspectorColorPopup.visible && !shapePalette.opened && !newDialog.visible; onActivated: canvas.pasteImage() }
     Shortcut { sequence: "Ctrl+L"; enabled: !canvas.pdfImporting && !editor.visible && !inspectorColorPopup.visible; onActivated: canvas.lockSelection() }
+    function openBoard(file) {
+        if(!canvas.load(file)) return
+        openedPdfTitle = ""
+        currentFile = file
+        toast.show("Доска открыта")
+        canvas.forceActiveFocus()
+    }
+    function requestOpenBoard(file) {
+        if(canvas.pdfImporting || closeDialog.visible || saveDialog.visible) return
+        if(!canvas.isLocalBoardFile(file)) return
+        editor.commit()
+        if(canvas.dirty) {
+            pendingBoard=file
+            closeDialog.open()
+        } else openBoard(file)
+    }
     function saveBoard() {
         editor.commit()
         if (String(currentFile) === "") saveDialog.open()
@@ -238,11 +256,7 @@ ApplicationWindow {
         nameFilters: ["Доски и PDF (*.listen *.pdf)", "Доски WHITEBOARD (*.listen)", "PDF (*.pdf)", "Все файлы (*)"]
         onAccepted: {
             if(String(selectedFile).toLowerCase().endsWith(".pdf")) canvas.importPdf(selectedFile)
-            else if(canvas.load(selectedFile)) {
-                app.openedPdfTitle = ""
-                app.currentFile = selectedFile
-                toast.show("Доска открыта")
-            }
+            else app.requestOpenBoard(selectedFile)
         }
     }
     FileDialog {
@@ -259,15 +273,18 @@ ApplicationWindow {
         nameFilters: ["Доски WHITEBOARD (*.listen)"]
         onAccepted: {
             const exit = app.closeAfterSave
+            const nextBoard = app.boardAfterSave
             app.closeAfterSave=false
+            app.boardAfterSave=""
             if(canvas.save(selectedFile)) {
                 app.openedPdfTitle = ""
                 app.currentFile = selectedFile
                 if(exit) app.exitWindow()
+                else if(String(nextBoard)!=="") app.openBoard(nextBoard)
                 else toast.show("Доска сохранена")
             }
         }
-        onRejected: app.closeAfterSave=false
+        onRejected: { app.closeAfterSave=false; app.boardAfterSave="" }
     }
     FileDialog {
         id: exportPdfDialog
@@ -319,10 +336,11 @@ ApplicationWindow {
     MaterialDialog {
         id: closeDialog
         objectName: "closeBoardDialog"
+        onRejected: app.pendingBoard=""
         title: "Сохранить изменения?"
         width: 460
         contentItem: Label {
-            text: "На доске есть несохранённые изменения."
+            text: String(app.pendingBoard)==="" ? "На доске есть несохранённые изменения." : "Сохранить текущую доску перед открытием другого файла?"
             color: theme.contentOnSurfaceVariant
             wrapMode: Text.WordWrap
         }
@@ -336,16 +354,32 @@ ApplicationWindow {
                 anchors.topMargin: 8
                 spacing: 8
                 ActionButton { text: "Отмена"; onClicked: closeDialog.reject() }
-                ActionButton { text: "Не сохранять"; onClicked: { closeDialog.close(); app.exitWindow() } }
+                ActionButton {
+                    objectName: "discardBoardChanges"
+                    text: "Не сохранять"
+                    onClicked: {
+                        const nextBoard=app.pendingBoard
+                        app.pendingBoard=""
+                        closeDialog.close()
+                        if(String(nextBoard)==="") app.exitWindow()
+                        else app.openBoard(nextBoard)
+                    }
+                }
                 ActionButton {
                     text: "Сохранить"
                     appearance: "filled"
                     onClicked: {
+                        const nextBoard=app.pendingBoard
+                        app.pendingBoard=""
                         closeDialog.close()
                         if(String(app.currentFile)==="") {
-                            app.closeAfterSave=true
+                            app.closeAfterSave=String(nextBoard)===""
+                            app.boardAfterSave=nextBoard
                             saveDialog.open()
-                        } else if(canvas.save(app.currentFile)) app.exitWindow()
+                        } else if(canvas.save(app.currentFile)) {
+                            if(String(nextBoard)==="") app.exitWindow()
+                            else app.openBoard(nextBoard)
+                        }
                     }
                 }
             }
@@ -628,6 +662,22 @@ ApplicationWindow {
             onPdfOpened: (fileName) => {
                 app.openedPdfTitle = fileName
                 toast.show("PDF открыт слева. Справа — доска.")
+            }
+        }
+        DropArea {
+            anchors.fill: parent
+            enabled: !canvas.pdfImporting && !closeDialog.visible && !saveDialog.visible
+            function boardUrl(urls) {
+                for(const url of urls) if(canvas.isLocalBoardFile(url)) return url
+                return ""
+            }
+            onEntered: (drag) => { drag.accepted=drag.hasUrls && (drag.supportedActions & Qt.CopyAction)!==0 && String(boardUrl(drag.urls))!=="" }
+            onDropped: (drop) => {
+                if(!drop.hasUrls || (drop.supportedActions & Qt.CopyAction)===0) return
+                const file=boardUrl(drop.urls)
+                if(String(file)==="") return
+                drop.accept(Qt.CopyAction)
+                app.requestOpenBoard(file)
             }
         }
         Item {

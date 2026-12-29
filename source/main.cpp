@@ -15,6 +15,8 @@
 #include <QJsonObject>
 #include <QJsonArray>
 #include <QMimeData>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QTemporaryDir>
 #include <QSettings>
 #include <QIcon>
@@ -40,7 +42,7 @@ int main(int argc, char **argv)
     app.setApplicationName("WHITEBOARD");
     app.setApplicationDisplayName("Whiteboard");
     app.setOrganizationName("WHITEBOARD");
-    app.setApplicationVersion("0.5.1");
+    app.setApplicationVersion("0.5.2");
     // Один ICO используется для окна и значка exe.
     app.setWindowIcon(QIcon(":/branding/whiteboard.ico"));
     const auto probeArgs=app.arguments();
@@ -211,10 +213,10 @@ int main(int argc, char **argv)
             QMetaObject::invokeMethod(themeApply,"clicked");
             if(window->property("themeSeed").value<QColor>()!=QColor("#00AA77")||canvas->selectionColor()==QColor("#3F5F90")){app.exit(68);return;}
             window->setProperty("themeSeed",QColor("#6750A4"));
-            auto drag = [&](QPointF start, QPointF end) {
-                QMouseEvent down(QEvent::MouseButtonPress, start, start, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
-                QMouseEvent move(QEvent::MouseMove, end, end, Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
-                QMouseEvent up(QEvent::MouseButtonRelease, end, end, Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+            auto drag = [&](QPointF start, QPointF end, Qt::KeyboardModifiers modifiers = Qt::NoModifier) {
+                QMouseEvent down(QEvent::MouseButtonPress, start, start, Qt::LeftButton, Qt::LeftButton, modifiers);
+                QMouseEvent move(QEvent::MouseMove, end, end, Qt::NoButton, Qt::LeftButton, modifiers);
+                QMouseEvent up(QEvent::MouseButtonRelease, end, end, Qt::LeftButton, Qt::NoButton, modifiers);
                 QCoreApplication::sendEvent(canvas, &down);
                 QCoreApplication::sendEvent(canvas, &move);
                 QCoreApplication::sendEvent(canvas, &up);
@@ -244,7 +246,7 @@ int main(int argc, char **argv)
             canvas->setObjectInk(QColor("#455FA7"));
             canvas->setTool("select");
             if (editor->property("visible").toBool() || canvas->selectedText()!="Свободный текст\nс новой строкой" || canvas->selectedColor()!=QColor("#455FA7")) { app.exit(12); return; }
-            drag({550,590},{680,650});
+            drag({550,590},{680,650},Qt::ShiftModifier);
             canvas->setTool("text");
             drag({380,120},{380,120});
             canvas->setTool("select");
@@ -268,6 +270,40 @@ int main(int argc, char **argv)
             canvas->newBoard(); if (!canvas->load(url) || canvas->count() != 6) { app.exit(7); return; }
             canvas->setTool("select");drag({700,500},{700,500});
             if(canvas->selectedKind()!="note"||canvas->selectedText()!="Старый стикер"){app.exit(171);return;}
+            canvas->newBoard();
+            canvas->setTool("rect");drag({220,180},{320,240});
+            canvas->setTool("select");drag({270,210},{270,210});
+            drag({320,240},{420,260});
+            auto ratioRect=canvas->selectionScreenRect();
+            if(std::abs(ratioRect.width()/ratioRect.height()-100.0/60)>0.001){app.exit(175);return;}
+            drag(ratioRect.bottomRight(),{390,310},Qt::ShiftModifier);
+            if(canvas->selectionScreenRect()!=QRectF(220,180,170,130)){app.exit(176);return;}
+            canvas->newBoard();
+            canvas->setTool("pen");drag({250,180},{400,240},Qt::AltModifier);
+            if(canvas->count()||canvas->canUndo()||canvas->dirty()){app.exit(177);return;}
+            if(!canvas->isLocalBoardFile(url)||canvas->isLocalBoardFile(QUrl("https://example.com/board.listen"))){app.exit(178);return;}
+            QMimeData boardMime;boardMime.setUrls({url});
+            const QPoint dropPoint=canvas->mapToScene({500,300}).toPoint();
+            QDragEnterEvent boardEnter(dropPoint,Qt::CopyAction|Qt::MoveAction,&boardMime,Qt::LeftButton,Qt::NoModifier);
+            QCoreApplication::sendEvent(window,&boardEnter);
+            QDropEvent boardDrop(dropPoint,Qt::CopyAction|Qt::MoveAction,&boardMime,Qt::LeftButton,Qt::NoModifier);
+            QCoreApplication::sendEvent(window,&boardDrop);
+            if(!boardEnter.isAccepted()||!boardDrop.isAccepted()||boardDrop.dropAction()!=Qt::CopyAction||canvas->count()!=6||window->property("currentFile").toUrl()!=url){app.exit(179);return;}
+            canvas->setTool("rect");drag({100,100},{150,150});
+            QMetaObject::invokeMethod(window,"requestOpenBoard",Q_ARG(QVariant,QVariant(url)));
+            auto dropConfirm=window->findChild<QObject*>("closeBoardDialog");
+            if(!dropConfirm||!dropConfirm->property("visible").toBool()||canvas->count()!=7){app.exit(180);return;}
+            QMetaObject::invokeMethod(dropConfirm,"reject");
+            if(canvas->count()!=7||!canvas->dirty()){app.exit(181);return;}
+            QEventLoop closeAnimation;
+            QTimer::singleShot(250,&closeAnimation,&QEventLoop::quit);
+            closeAnimation.exec();
+            QMetaObject::invokeMethod(window,"requestOpenBoard",Q_ARG(QVariant,QVariant(url)));
+            auto discard=window->findChild<QObject*>("discardBoardChanges");
+            if(!discard){app.exit(182);return;}
+            QMetaObject::invokeMethod(discard,"clicked");
+            if(canvas->count()!=6||canvas->dirty()){app.exit(183);return;}
+            window->setProperty("currentFile",QUrl());
             canvas->newBoard();
             canvas->setMarkerSlotColor(0,QColor("#6750A4"));
             canvas->selectMarkerSlot(0); drag({200,200},{350,200});

@@ -10,6 +10,7 @@
 #include <QSet>
 #include <QVariantList>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QHash>
 #include <array>
 class QMimeData;
@@ -127,6 +128,7 @@ public:
     Q_INVOKABLE void zoomPdfBy(double factor);
     Q_INVOKABLE void importPdf(const QUrl &url);
     Q_INVOKABLE bool exportPdf(const QUrl &url);
+    Q_INVOKABLE bool isLocalBoardFile(const QUrl &url) const;
     Q_INVOKABLE QString displayFileName(const QUrl &url) const { return url.fileName(); }
     Q_INVOKABLE bool save(const QUrl &url);
     Q_INVOKABLE bool load(const QUrl &url);
@@ -230,6 +232,13 @@ private:
     QVector<QPointF> lassoPoints_;
     int resizeCorner_ = -1;
     QPointF resizeAnchor_;
+    QSizeF resizeOriginalSize_;
+    struct LaserStroke { QVector<QPointF> points; qint64 fadeStart=-1; };
+    QVector<LaserStroke> laserStrokes_;
+    Qt::MouseButton laserButton_=Qt::NoButton;
+    QElapsedTimer laserClock_;
+    QTimer laserTimer_;
+    void finishLaserStroke();
     uint sceneEpoch_ = 0;
     QPointF last_, origin_;
     bool pdfAt(QPointF point) const { return pdfOpen_ && point.x()<splitPosition(); }

@@ -153,12 +153,13 @@ struct RenderPane : QSGNode {
     RenderPane() { appendChildNode(grid); appendChildNode(world); appendChildNode(selection); }
 };
 struct RenderRoot : QSGNode {
+    QSGNode *laser=new QSGNode;
     QSGClipNode *leftClip=new QSGClipNode, *rightClip=new QSGClipNode;
     RenderPane *left=new RenderPane, *right=new RenderPane;
     RenderRoot() {
         leftClip->setIsRectangular(true);rightClip->setIsRectangular(true);
         leftClip->appendChildNode(left);rightClip->appendChildNode(right);
-        appendChildNode(leftClip);appendChildNode(rightClip);
+        appendChildNode(leftClip);appendChildNode(rightClip);appendChildNode(laser);
     }
 };
 double distanceToSegment(QPointF p, QPointF a, QPointF b) {
@@ -173,6 +174,7 @@ double segmentDistance(QPointF a, QPointF b, QPointF c, QPointF d) {
     return std::min({distanceToSegment(a,c,d),distanceToSegment(b,c,d),
                      distanceToSegment(c,a,b),distanceToSegment(d,a,b)});
 }
+constexpr qint64 laserFadeMs=850;
 constexpr qint64 maxDocumentBytes=256LL*1024*1024;
 constexpr int maxImageDimension=4096;
 QJsonArray pointJson(QPointF p) { return {p.x(), p.y()}; }
@@ -191,6 +193,14 @@ Canvas::Canvas(QQuickItem *parent) : QQuickItem(parent) {
     setClip(true);
     pdfRenderTimer_.setSingleShot(true);pdfRenderTimer_.setInterval(160);
     connect(&pdfRenderTimer_,&QTimer::timeout,this,&Canvas::requestPdfRender);
+    laserClock_.start();
+    laserTimer_.setInterval(16);
+    connect(&laserTimer_,&QTimer::timeout,this,[this] {
+        const auto now=laserClock_.elapsed();
+        laserStrokes_.removeIf([now](const LaserStroke &stroke){return stroke.fadeStart>=0 && now-stroke.fadeStart>=laserFadeMs;});
+        if(std::none_of(laserStrokes_.cbegin(),laserStrokes_.cend(),[](const LaserStroke &stroke){return stroke.fadeStart>=0;})) laserTimer_.stop();
+        update();
+    });
 }
 void Canvas::refresh() { if(pdfOpen_&&!pdfSource_.isEmpty()) pdfRenderTimer_.start();update();emit changed(); }
 QString Canvas::selectedText() const { return selected() ? objects_[selected_].text : QString(); }
@@ -769,8 +779,20 @@ bool Canvas::pasteImageData(const QMimeData &mime, QPointF pos) {
     tool_="select"; resetConnectorPreview(); interacted_=true;
     commit();restoreToolCursor();refresh();return true;
 }
+void Canvas::finishLaserStroke() {
+    if(laserButton_==Qt::NoButton || laserStrokes_.isEmpty() || laserStrokes_.last().fadeStart>=0) return;
+    laserStrokes_.last().fadeStart=laserClock_.elapsed();
+    laserTimer_.start();update();
+}
 void Canvas::mousePressEvent(QMouseEvent *e) {
-    if(penButton_!=Qt::NoButton) return;
+    if(penButton_!=Qt::NoButton || laserButton_!=Qt::NoButton) return;
+    if(e->modifiers().testFlag(Qt::AltModifier) && !moving_ && !creating_ && !panning_ && !lassoing_ && !erasing_) {
+        forceActiveFocus();
+        if(laserStrokes_.size()>=12) laserStrokes_.removeFirst();
+        laserStrokes_.append(LaserStroke{{e->position()}});
+        laserButton_=e->button();
+        e->accept();update();return;
+    }
     const bool rightPen=tool_=="pen" && e->button()==Qt::RightButton;
     finishEditing();
     forceActiveFocus(); last_=e->position();
@@ -818,7 +840,7 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
                 QPointF corners[]={r.topLeft(),r.topRight(),r.bottomRight(),r.bottomLeft()};
                 for(int i=0;i<4;i++) {
                     if(QLineF(screen(corners[i]),last_).length()<=11) {
-                        resizeCorner_=i; resizeAnchor_=corners[(i+2)%4];
+                        resizeCorner_=i; resizeAnchor_=corners[(i+2)%4]; resizeOriginalSize_=r.size();
                         checkpoint(); moving_=true; return;
                     }
                 }
@@ -863,6 +885,17 @@ void Canvas::mousePressEvent(QMouseEvent *e) {
     objects_.append(o); selected_=objects_.size()-1; creating_=true; interacted_=true; refresh();
 }
 void Canvas::mouseMoveEvent(QMouseEvent *e) {
+    if(laserButton_!=Qt::NoButton) {
+        if(!e->modifiers().testFlag(Qt::AltModifier)) finishLaserStroke();
+        else if(!laserStrokes_.isEmpty() && laserStrokes_.last().fadeStart<0) {
+            auto &points=laserStrokes_.last().points;
+            if(QLineF(points.last(),e->position()).length()>=1) {
+                if(points.size()>=4096) points.remove(0,1024);
+                points.append(e->position());update();
+            }
+        }
+        e->accept();return;
+    }
     QPointF p=e->position();
     const bool movableSelection=selected() && (!isConnectorKind(objects_[selected_].kind) || (objects_[selected_].from.isNull() && objects_[selected_].to.isNull()));
     const bool transferring=moving_ && resizeCorner_<0 && endpointDrag_<0 && (movableSelection || !multiSelection_.empty());
@@ -897,10 +930,19 @@ void Canvas::mouseMoveEvent(QMouseEvent *e) {
             assignEndpoint(o,endpointDrag_,snapPreview_);
             gestureChanged_=true;
         } else if(resizeCorner_>=0) {
-            QPointF corner=w;
-            if(std::abs(corner.x()-resizeAnchor_.x())<20) corner.setX(resizeAnchor_.x()+(corner.x()<resizeAnchor_.x()?-20:20));
-            if(std::abs(corner.y()-resizeAnchor_.y())<20) corner.setY(resizeAnchor_.y()+(corner.y()<resizeAnchor_.y()?-20:20));
-            o.rect=o.kind=="square"?squareFrom(resizeAnchor_,corner,20):QRectF(resizeAnchor_,corner).normalized();
+            const QPointF d=w-resizeAnchor_;
+            const double originalWidth=std::max(1.0,resizeOriginalSize_.width());
+            const double originalHeight=std::max(1.0,resizeOriginalSize_.height());
+            const double minWidth=std::min(20.0,originalWidth),minHeight=std::min(20.0,originalHeight);
+            double width=std::max(std::abs(d.x()),minWidth);
+            double height=std::max(std::abs(d.y()),minHeight);
+            if(!e->modifiers().testFlag(Qt::ShiftModifier)) {
+                const double factor=std::max({minWidth/originalWidth,minHeight/originalHeight,
+                    (std::abs(d.x())*originalWidth+std::abs(d.y())*originalHeight)/(originalWidth*originalWidth+originalHeight*originalHeight)});
+                width=originalWidth*factor;height=originalHeight*factor;
+            }
+            const QPointF corner=resizeAnchor_+QPointF(std::copysign(width,d.x()),std::copysign(height,d.y()));
+            o.rect=QRectF(resizeAnchor_,corner).normalized();
             ++o.revision;
             gestureChanged_=true;
         } else if(!isConnectorKind(o.kind) || (o.from.isNull() && o.to.isNull())) {
@@ -933,6 +975,10 @@ void Canvas::mouseMoveEvent(QMouseEvent *e) {
     last_=p; refresh();
 }
 void Canvas::mouseReleaseEvent(QMouseEvent *e) {
+    if(laserButton_!=Qt::NoButton) {
+        if(e->button()==laserButton_) {finishLaserStroke();laserButton_=Qt::NoButton;}
+        e->accept();return;
+    }
     if(penButton_!=Qt::NoButton) {
         if(e->button()!=penButton_) return;
         if(creating_ && selected() && objects_[selected_].kind=="pen") {
@@ -986,6 +1032,7 @@ void Canvas::mouseReleaseEvent(QMouseEvent *e) {
     }
 }
 void Canvas::mouseUngrabEvent() {
+    finishLaserStroke();laserButton_=Qt::NoButton;
     if(penButton_!=Qt::NoButton) {
         penButton_=Qt::NoButton;
         if(creating_ && selected() && objects_[selected_].kind=="pen") {
@@ -996,7 +1043,7 @@ void Canvas::mouseUngrabEvent() {
     QQuickItem::mouseUngrabEvent();
 }
 void Canvas::mouseDoubleClickEvent(QMouseEvent *e) {
-    if(tool_=="pen") {mousePressEvent(e);return;}
+    if(tool_=="pen" || e->modifiers().testFlag(Qt::AltModifier)) {mousePressEvent(e);return;}
     if(tool_=="select") { activePdf_=pdfAt(e->position());clearSelection(); selected_=hit(world(e->position())); refresh(); editSelected(); }
 }
 void Canvas::hoverMoveEvent(QHoverEvent *e) {
@@ -1055,6 +1102,7 @@ void Canvas::keyPressEvent(QKeyEvent *e) {
     QQuickItem::keyPressEvent(e);
 }
 void Canvas::keyReleaseEvent(QKeyEvent *e) {
+    if(e->key()==Qt::Key_Alt && laserButton_!=Qt::NoButton) {finishLaserStroke();e->accept();return;}
     if(e->key()==Qt::Key_Space) {space_=false; if(!panning_) restoreToolCursor(); e->accept(); return;}
     QQuickItem::keyReleaseEvent(e);
 }
@@ -1291,6 +1339,23 @@ QSGNode *Canvas::updatePaintNode(QSGNode *old, UpdatePaintNodeData *) {
     };
     renderPane(outer->left,true,leftRect);
     renderPane(outer->right,false,rightRect);
+    clearChildren(outer->laser);
+    const auto now=laserClock_.elapsed();
+    for(const auto &stroke:laserStrokes_) {
+        const double opacity=stroke.fadeStart<0?1.0:std::clamp(1.0-double(now-stroke.fadeStart)/laserFadeMs,0.0,1.0);
+        if(opacity<=0) continue;
+        Points glow,core;
+        for(int i=1;i<stroke.points.size();++i) {
+            line(glow,stroke.points[i-1],stroke.points[i],9);
+            line(core,stroke.points[i-1],stroke.points[i],3);
+        }
+        for(const auto &p:stroke.points) {
+            disc(glow,p,4.5);disc(core,p,1.5);
+        }
+        auto glowColor=QColor("#FF3B60"),coreColor=QColor("#FF4568");
+        glowColor.setAlphaF(opacity*0.22);coreColor.setAlphaF(opacity);
+        outer->laser->appendChildNode(mesh(glow,glowColor));outer->laser->appendChildNode(mesh(core,coreColor));
+    }
     return outer;
 }
 void Canvas::resetPdfRender() {
@@ -1511,6 +1576,12 @@ bool Canvas::save(const QUrl &url) {
     markSaved();emit changed();
     return true;
 }
+bool Canvas::isLocalBoardFile(const QUrl &url) const {
+    if(!url.isLocalFile()) return false;
+    const QFileInfo file(url.toLocalFile());
+    return file.isFile() && file.suffix().compare("listen",Qt::CaseInsensitive)==0;
+}
+
 bool Canvas::load(const QUrl &url) {
     finishEditing();
     QFile file(url.toLocalFile());

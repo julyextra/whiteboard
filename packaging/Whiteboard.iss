@@ -8,7 +8,7 @@
 [Setup]
 AppId={{3B8517A7-B453-4FEF-818C-4D290CE664A5}
 AppName=Whiteboard
-AppVersion=0.5.1
+AppVersion=0.5.2
 AppPublisher=julyextra
 AppPublisherURL=https://github.com/julyextra/whiteboard
 AppSupportURL=https://github.com/julyextra/whiteboard/issues
